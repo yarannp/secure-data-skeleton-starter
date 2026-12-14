@@ -2,6 +2,11 @@
 package anonymize
 
 import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+
 	"onprem_release/internal/model"
 	"onprem_release/internal/policy"
 )
@@ -32,20 +37,45 @@ type Report struct {
 // TASK R1 — generalize an age into a band of the given width, aligned at 0.
 //   AgeRange(34, 10) = "30-39"      AgeRange(34, 20) = "20-39"      AgeRange(0, 10) = "0-9"
 func AgeRange(age, width int) string {
-	return "" // TODO
+	if width <= 0 {
+		width = 1
+	}
+	lo := (age / width) * width
+	if age < 0 && age%width != 0 {
+		lo -= width
+	}
+	hi := lo + width - 1
+	return fmt.Sprintf("%d-%d", lo, hi)
 }
 
 // TASK R2 — keep the first n characters of a postal code and mask the rest with "*".
 //   PostalPrefix("40257", 3) = "402**"     PostalPrefix("40257", 0) = "*****"
 // A code that is not longer than n is returned unchanged ("402", 3 -> "402").
 func PostalPrefix(code string, n int) string {
-	return "" // TODO
+	if n < 0 {
+		n = 0
+	}
+	runes := []rune(code)
+	if len(runes) <= n {
+		return code
+	}
+	return string(runes[:n]) + strings.Repeat("*", len(runes)-n)
 }
 
 // TASK R3 — map an occupation to its group using the policy map;
 // an occupation that is not in the map becomes "other".
 func OccupationGroup(occupation string, groups map[string]string) string {
-	return "" // TODO
+	if g, ok := groups[occupation]; ok && g != "" {
+		return g
+	}
+	return "other"
+}
+
+type qiKey struct {
+	ageRange        string
+	gender          string
+	postalPrefix    string
+	occupationGroup string
 }
 
 // TASK R4 — build the release.
@@ -66,5 +96,74 @@ func OccupationGroup(occupation string, groups map[string]string) string {
 // Hints: a map whose key is a struct, len(), sort.Slice, math.Round.
 // Run `go test ./internal/anonymize` until every test passes.
 func Anonymize(rows []model.Participant, rp policy.ReleasePolicy, k, l int) ([]Released, Report) {
-	return nil, Report{} // TODO
+	groups := make(map[qiKey][]Released)
+	for _, p := range rows {
+		rel := Released{
+			AgeRange:        AgeRange(p.Age, rp.AgeBandWidth),
+			Gender:          p.Gender,
+			PostalPrefix:    PostalPrefix(p.PostalCode, rp.PostalPrefixLen),
+			OccupationGroup: OccupationGroup(p.Occupation, rp.OccupationGroups),
+			HealthCondition: p.HealthCondition,
+		}
+		key := qiKey{
+			ageRange:        rel.AgeRange,
+			gender:          rel.Gender,
+			postalPrefix:    rel.PostalPrefix,
+			occupationGroup: rel.OccupationGroup,
+		}
+		groups[key] = append(groups[key], rel)
+	}
+
+	out := []Released{}
+	rep := Report{
+		KTarget: k,
+		LTarget: l,
+		RowsIn:  len(rows),
+	}
+
+	for _, g := range groups {
+		distinct := make(map[string]struct{}, len(g))
+		for _, r := range g {
+			distinct[r.HealthCondition] = struct{}{}
+		}
+		groupK := len(g)
+		groupL := len(distinct)
+
+		if groupK >= k && groupL >= l {
+			rep.GroupsKept++
+			if rep.KAchieved == 0 || groupK < rep.KAchieved {
+				rep.KAchieved = groupK
+			}
+			if rep.LAchieved == 0 || groupL < rep.LAchieved {
+				rep.LAchieved = groupL
+			}
+			out = append(out, g...)
+		} else {
+			rep.GroupsSuppressed++
+		}
+	}
+
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].AgeRange != out[j].AgeRange {
+			return out[i].AgeRange < out[j].AgeRange
+		}
+		if out[i].Gender != out[j].Gender {
+			return out[i].Gender < out[j].Gender
+		}
+		if out[i].PostalPrefix != out[j].PostalPrefix {
+			return out[i].PostalPrefix < out[j].PostalPrefix
+		}
+		if out[i].OccupationGroup != out[j].OccupationGroup {
+			return out[i].OccupationGroup < out[j].OccupationGroup
+		}
+		return out[i].HealthCondition < out[j].HealthCondition
+	})
+
+	rep.RowsOut = len(out)
+	if rep.RowsIn > 0 {
+		rep.SuppressedPct = math.Round(float64(rep.RowsIn-rep.RowsOut)/float64(rep.RowsIn)*1000) / 10
+	}
+
+	return out, rep
 }
+

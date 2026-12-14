@@ -10,6 +10,41 @@
 #     --single-transaction: if one statement fails, nothing is changed (all or nothing)
 set -eu
 FILE="${1:-}"
+CHECKSUM_FILE="${FILE}.sha256"
 
-echo "TODO: write scripts/restore.sh (see the steps above)" >&2
-exit 1
+
+sum256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+if [ -z "$FILE" ] || [ ! -f "$FILE" ]; then
+  echo "usage: sh scripts/restore.sh <backup_file.sql.gz>" >&2
+  echo "error: backup file not found: $FILE" >&2
+  exit 1
+fi
+
+if [ ! -f "$CHECKSUM_FILE" ]; then
+  echo "error: checksum file not found: $CHECKSUM_FILE" >&2
+  exit 1
+fi
+
+EXPECTED="$(cut -d' ' -f1 "$CHECKSUM_FILE" | head -n 1)"
+ACTUAL="$(sum256 "$FILE")"
+if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+  echo "error: checksum mismatch for $FILE (expected $EXPECTED, got $ACTUAL)" >&2
+  exit 1
+fi
+
+if ! gzip -t "$FILE" 2>/dev/null; then
+  echo "error: backup archive failed gzip integrity check: $FILE" >&2
+  exit 1
+fi
+
+gunzip -c "$FILE" | docker compose exec -T db sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 --single-transaction' >/dev/null
+
+echo "restore completed: $FILE"

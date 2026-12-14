@@ -1,11 +1,22 @@
 package middleware
 
 import (
+	"context"
+	"log"
 	"net/http"
 
 	"onprem_release/internal/httpx"
+	"onprem_release/internal/model"
 	"onprem_release/internal/store"
 )
+
+func truncateString(s string, maxChars int) string {
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s
+	}
+	return string(runes[:maxChars])
+}
 
 // TASK A6 — accounting.
 //
@@ -24,7 +35,25 @@ import (
 func Audit(s *store.Store) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			httpx.NotImplemented(w, "task A6: Audit")
+			info := &model.AuditInfo{}
+			ctx := model.ContextWithAuditInfo(r.Context(), info)
+			rec := httpx.NewStatusRecorder(w)
+
+			next.ServeHTTP(rec, r.WithContext(ctx))
+
+			entry := model.AuditLog{
+				UserID:     info.UserID,
+				Username:   truncateString(info.Username, 50),
+				Method:     r.Method,
+				Path:       r.URL.Path,
+				Query:      r.URL.RawQuery,
+				StatusCode: rec.Status,
+				IPAddress:  truncateString(httpx.ClientIP(r), 50),
+				UserAgent:  r.UserAgent(),
+			}
+			if err := s.InsertAuditLog(context.WithoutCancel(r.Context()), entry); err != nil {
+				log.Printf("audit log write failed: %v", err)
+			}
 		})
 	}
 }
